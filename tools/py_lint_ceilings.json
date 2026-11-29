@@ -5,6 +5,6 @@
   "tools/check_keymap_source.py": 10,
   "tools/check_probe_bite.py": 30,
   "tools/check_readme_keymap.py": 37,
-  "tools/check_zmk_base.py": 57,
+  "tools/check_zmk_base.py": 56,
   "tools/zmk_base_probe.py": 14
 }

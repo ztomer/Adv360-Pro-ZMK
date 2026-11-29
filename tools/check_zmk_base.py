@@ -194,8 +194,17 @@ def resolve_pin(url, revision, env):
 
 
 def fetch_commit(url, revision, work, env):
-    """(commit, error): the commit the pin resolves to, fetched so its tree can be read."""
-    code, _, errout = _git(["fetch", "--depth", "1", url, revision], cwd=work, env=env)
+    """(commit, error): the commit the pin resolves to, fetched so its tree can be read.
+
+    Blobless: the check reads one or two files at the commit, and `git show`
+    fetches just those blobs on demand; the whole tree's blobs were 5.6 MB written
+    per push (CIP.ADV360PROZMK). A server that ignores the filter sends them all.
+    """
+    code, _, errout = _git(
+        ["fetch", "--depth", "1", "--filter=blob:none", url, revision],
+        cwd=work,
+        env=env,
+    )
     if code != 0:
         return None, f"it could not be fetched ({_last(errout)})"
     code, out, _ = _git(["rev-parse", "FETCH_HEAD"], cwd=work, env=env)
