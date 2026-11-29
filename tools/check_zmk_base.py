@@ -48,6 +48,7 @@ from datetime import UTC, datetime
 sys.path.insert(
     0, os.environ.get("GOH_DIR", os.path.expanduser("~/Projects/gates_of_heck"))
 )
+import keymap_stamps
 from tui.lib import err, ok, warn
 from zmk_base_probe import probe
 
@@ -339,33 +340,35 @@ def problems(root):
     return resolve(root)[1]
 
 
-def local_base(root):
-    """(when, sha) the local build baked, or (None, None): the newest keymap-build stamp.
+def local_base(root, commit, when):
+    """(say, text): the base the local build baked, against the pin's commit.
 
-    The build gate writes one stamp per build it made, and the stamp carries the base the image
-    baked -- the commit `west update` fetched when the image was built. A MOVING pin means the
-    local build's base and the head CI builds are two different facts, and the gap between them is
-    what the owner is asked to rule on.
+    The build gate stamps every green build with the base the image baked -- the
+    commit `west update` fetched when the image was built; tools/keymap_stamps.py
+    owns the store and its states. A MOVING pin makes the local build's base and
+    the head CI builds two facts, and the gap is what the owner rules on.
+    `say` is ok or warn.
     """
-    common = _git(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=root)
-    if common[0]:
-        return None, None
-    stamps = os.path.join(common[1].strip(), "keymap-build-stamps")
-    names = os.listdir(stamps) if os.path.isdir(stamps) else []
-    entries = [
-        os.path.join(stamps, n)
-        for n in names
-        if not n.endswith(".log") and not n.startswith("stage.")
-    ]
-    if not entries:
-        return None, None
-    newest = max(entries, key=os.path.getmtime)
+    errors = (keymap_stamps.StampError, OSError, subprocess.CalledProcessError)
     try:
-        with open(newest, encoding="utf-8") as handle:
-            fields = handle.read().split()
-    except OSError:
-        return None, None
-    return (fields[0] if fields else None, fields[1] if len(fields) > 1 else None)
+        newest = keymap_stamps.newest(keymap_stamps.store_dir(root))
+    except errors as error:
+        return warn, f"zmk base: the keymap build stamps cannot be read: {error}"
+    head = "zmk base: the local build"
+    if newest is None:
+        return warn, f"{head}'s base is not recorded (no keymap build stamp found)"
+    built, baked = newest
+    if baked == keymap_stamps.UNKNOWN:
+        return warn, (
+            f"{head} of {built} did not record its base (the image could not "
+            "say); the next build that changes config/ records it"
+        )
+    if baked == commit:
+        return ok, f"{head}'s base is {baked[:7]} too -- the same base CI builds"
+    return warn, (
+        f"{head}'s base is {baked[:7]} (built {built}), the pin resolves to "
+        f"{commit[:7]} ({when}); the local image is behind the pin"
+    )
 
 
 # --- the report -------------------------------------------------------------------------------
@@ -404,20 +407,8 @@ def report(root, facts):
             f"({stamp.strftime('%Y-%m-%d')}); CI builds the pin, the local image builds the copy "
             "baked into it"
         )
-    built, baked = local_base(root)
-    if not baked:
-        warn(
-            "zmk base: the local build's base is not recorded (no keymap build stamp found)"
-        )
-    elif baked == commit:
-        ok(
-            f"zmk base: the local build's base is {baked[:7]} too -- the same base CI builds"
-        )
-    else:
-        warn(
-            f"zmk base: the local build's base is {baked[:7]} (built {built}), the pin resolves to "
-            f"{commit[:7]} ({when}); the local image is behind the pin"
-        )
+    say, text = local_base(root, commit, when)
+    say(text)
 
 
 def run(root):

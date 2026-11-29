@@ -19,7 +19,8 @@
 # A gate that passes because the build could not run is the failure this gate exists to remove.
 #
 # Seams (for --probe and for a machine with podman): DOCKER names the engine; KEYMAP_BUILD_STAMPS
-# names the stamp directory.
+# names the stamp directory. The stamp store's states and format belong to tools/keymap_stamps.py;
+# this gate reads and writes it only through that module.
 set -euo pipefail
 GOH="${GOH_DIR:-${GOH:-$HOME/Projects/gates_of_heck}}"
 # shellcheck source=/dev/null
@@ -33,6 +34,12 @@ trap goh_container_runtime_down EXIT
 ROOT="$(git rev-parse --show-toplevel)"
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 IMAGE_TAG="adv360-zmk-gate"
+
+# The stamp store's one owner (tools/keymap_stamps.py), found beside this gate so a copy run from
+# a scratch directory uses its own sibling.
+stamps_py() {
+    bash "$GOH/gates/python.sh" "$(dirname "$SELF")/keymap_stamps.py" "$@"
+}
 
 engine() {
     if [ -n "${DOCKER:-}" ]; then printf '%s\n' "$DOCKER"; return; fi
@@ -79,7 +86,7 @@ baked_base() {
 }
 
 run() {
-    local docker stamps key log stage
+    local docker stamps key log stage hit base
     docker="$(engine)"
     if [ -z "$docker" ] || ! command -v "$docker" >/dev/null 2>&1; then
         err "keymap build: no container engine (podman or docker) on PATH${DOCKER:+ (DOCKER=$DOCKER)}"
@@ -94,13 +101,16 @@ run() {
     fi
     # The stamp is read before the engine is brought up: a hit needs no engine, and starting
     # colima for it cost ~15 s of start and stop per push (CIP.ADV360PROZMK).
-    stamps="${KEYMAP_BUILD_STAMPS:-$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)/keymap-build-stamps}"
+    stamps="$(stamps_py dir "$ROOT")"
     mkdir -p "$stamps"
     key="$(build_key)"
-    if [ -f "$stamps/$key" ]; then
-        ok "keymap build: config/ $key already built green ($(awk '{print $1}' "$stamps/$key"))"
-        return 0
-    fi
+    local code=0
+    hit="$(stamps_py lookup "$stamps" "$key")" || code=$?
+    case "$code" in
+        0) ok "keymap build: config/ $key already built green (${hit%% *})"; return 0 ;;
+        1) ;;
+        *) err "keymap build: the stamp store at $stamps is not readable: $hit"; return 1 ;;
+    esac
     if [ "${docker##*/}" = docker ]; then
         DOCKER="$docker" goh_container_runtime_up "adv360 keymap build" || return 1
     elif ! "$docker" info >/dev/null 2>&1; then
@@ -129,13 +139,15 @@ run() {
     fi
     # The stamp carries the base the image baked, next to the time: the pin is a moving branch,
     # so "the local build and CI build the same base" is a fact to be read, not a thing to assume.
-    printf '%s %s\n' "$(date -u +"%Y-%m-%dT%H:%MZ")" "$(baked_base "$docker")" >"$stamps/$key"
+    # A base the image cannot say is recorded as "unknown", never as a missing field.
+    base="$(baked_base "$docker")" || base=""
+    stamps_py record "$stamps" "$key" "$(date -u +"%Y-%m-%dT%H:%MZ")" "${base:-unknown}" || return 1
     ok "keymap build: both halves built for config/ $key"
 }
 
 # --- self-proof: a stub engine, a scratch repo, no network --------------------------------------
 probe() {
-    local scratch stub calls failed=0 out
+    local scratch stub calls failed=0 out makefile="$ROOT/Makefile"
     scratch="$(mktemp -d "${TMPDIR:-/tmp}/keymap-build-probe.XXXXXX")"
     git -C "$scratch" init -q
     mkdir -p "$scratch/config" "$scratch/bin"
@@ -156,6 +168,7 @@ case "\$1" in
         case "\$*" in
             *rev-parse*)
                 echo "run-base" >>"$calls"
+                [ -f "$scratch/nobase" ] && exit 1
                 echo "d93499bb877f2711989e6cbbe1feed9e9a792ca3"
                 exit 0 ;;
         esac
@@ -198,6 +211,40 @@ EOF
         expect "good keymap" 0 run
         expect "cached keymap" 0 run
         [ "$(grep -c '^run$' "$calls")" = 1 ] || { err "keymap build probe: cached key rebuilt"; failed=1; }
+        # The stamp store's states (tools/keymap_stamps.py, HS.ADV360PROZMK): a green build is
+        # stamped "WHEN BASE"; an image that cannot say its base is stamped "unknown", not left
+        # with a missing field the reader took for "no stamp"; a second record of a green key, a
+        # malformed record and a malformed stamp are refused.
+        local good stamped
+        good="$(build_key)"
+        stamped="$(stamps_py lookup "$KEYMAP_BUILD_STAMPS" "$good")" || stamped=""
+        case "$stamped" in
+            *T*Z\ d93499bb877f2711989e6cbbe1feed9e9a792ca3) ;;
+            *) err "keymap build probe: a green build was not stamped WHEN BASE: '$stamped'"; failed=1 ;;
+        esac
+        printf 'variant\n' >>"$scratch/config/adv360.keymap"
+        : >"$scratch/nobase"
+        expect "base unreadable" 0 run
+        mv "$scratch/nobase" "$scratch/nobase.done"
+        stamped="$(stamps_py lookup "$KEYMAP_BUILD_STAMPS" "$(build_key)")" || stamped=""
+        case "$stamped" in
+            *T*Z\ unknown) ;;
+            *) err "keymap build probe: an unreadable base was not stamped 'unknown': '$stamped'"; failed=1 ;;
+        esac
+        expect "green key recorded twice" 1 stamps_py record "$KEYMAP_BUILD_STAMPS" "$good" 2026-11-29T12:00Z unknown
+        expect "empty base recorded" 1 stamps_py record "$KEYMAP_BUILD_STAMPS" 0123456789abcdef 2026-11-29T12:00Z ""
+        expect "bad time recorded" 1 stamps_py record "$KEYMAP_BUILD_STAMPS" 0123456789abcdef yesterday unknown
+        [ ! -e "$KEYMAP_BUILD_STAMPS/0123456789abcdef" ] || { err "keymap build probe: a refused record was written"; failed=1; }
+        local bad
+        bad="$KEYMAP_BUILD_STAMPS/$(build_key)"
+        mv "$bad" "$bad.good"
+        printf '2026-11-29T12:00Z not-a-base\n' >"$bad"
+        expect "malformed stamp" 1 run
+        case "$out" in
+            *"not readable"*) ;;
+            *) err "keymap build probe: a malformed stamp was not named: $out"; failed=1 ;;
+        esac
+        mv "$bad.good" "$bad"
         printf 'BROKEN\n' >>"$scratch/config/adv360.keymap"
         expect "broken keymap" 1 run
         case "$out" in
@@ -230,11 +277,34 @@ EOF
             expect "docker down: cached key" 0 bash "$SELF"
         [ "$(grep -c '^colima start$' "$calls")" = "$starts" ] \
             || { err "keymap build probe: a cached key started the container runtime"; failed=1; }
+        # config/version.dtsi is committed EMPTY and `make` generates it per build; a make that
+        # fails must still restore it, or the tree is left holding a generated macro the next
+        # commit can carry (HS.ADV360PROZMK). The repo's own Makefile, against a failing engine
+        # and against a failing build.
+        if [ -f "$makefile" ]; then
+            cp "$makefile" "$scratch/Makefile"
+            : >"$scratch/config/version.dtsi"
+            git -C "$scratch" add -A
+            git -C "$scratch" -c user.name=probe -c user.email=probe@localhost commit -qm fixture
+            local half engine
+            # The stub's build passes and its run fails on a BROKEN keymap: the red half of make.
+            printf 'BROKEN\n' >>"$scratch/config/adv360.keymap"
+            for engine in false "$stub"; do
+                for half in all left; do
+                    expect "make $half, engine ${engine##*/} fails" 1 make -s -C "$scratch" "$half" DOCKER="$engine"
+                    [ ! -s "$scratch/config/version.dtsi" ] \
+                        || { err "keymap build probe: a failed make $half left config/version.dtsi generated"; failed=1; }
+                done
+            done
+        else
+            err "keymap build probe: no Makefile at $makefile to prove"
+            failed=1
+        fi
         exit "$failed"
     ) || failed=1
     find "$scratch" -delete
     if [ "$failed" = 0 ]; then
-        ok "keymap build probe: no engine red, good green, cache reused, broken keymap red and named, a down docker started and stopped, a cached key left it down, an empty config/ red without the engine"
+        ok "keymap build probe: no engine red, good green, cache reused, stamps well-formed and refused when not, broken keymap red and named, a down docker started and stopped, a cached key left it down, an empty config/ red without the engine, a failed make restores config/version.dtsi"
     fi
     return "$failed"
 }

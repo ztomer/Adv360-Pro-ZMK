@@ -37,6 +37,38 @@ and the rulings still in force. `README.md`, `UPGRADE.md` and `CHANGELOG.md` are
   base the local image baked on every run. The cost accepted: the local image freezes the branch
   at its last build, so a local build can lag CI until `config/` changes.
 
+## Hidden state inventory (HS.ADV360PROZMK, 2026-11-29)
+
+Every state whose legal values were written nowhere, read from the code, with its disposition.
+
+- **Keymap-build stamp store** (`<git-common-dir>/keymap-build-stamps/`). Written by a `printf`
+  in `tools/check_keymap_build.sh`, parsed by a `split()` in `tools/check_zmk_base.py`; "a stamp"
+  was any file not ending `.log` or starting `stage.`, "newest" was the file mtime (a second
+  store of the time the stamp carries), and a build whose base read failed wrote `WHEN ` with no
+  base, which the reader reported as "no keymap build stamp found". MADE EXPLICIT in
+  `tools/keymap_stamps.py` (states ABSENT, GREEN, LEGACY; one transition ABSENT -> GREEN at
+  `record`, line 89): both gates read and write only through it. Refusing tests:
+  `tools/check_keymap_build.sh --probe` (a second record of a green key, an empty base, a bad
+  time and a malformed stamp are refused; an unreadable base is stamped `unknown`) and
+  `tools/check_zmk_base.py --probe` (each store state named, a malformed stamp named).
+- **`config/version.dtsi`, committed EMPTY, generated per build.** `make` generated it and
+  restored it with `git checkout` only when the build succeeded, so a failed build left the
+  generated macro in the tree for the next commit. MADE EXPLICIT in `Makefile`
+  (`build_firmware`, line 20: restored on every exit, line 30); refusing test:
+  `tools/check_keymap_build.sh --probe` runs the Makefile against a failing engine and a failing
+  build. The gate builds from a staged copy and never writes the tree; CI regenerates it.
+- **The goh container-runtime "started by goh" marker** (`GOH_CONTAINER_STATE`, used by the
+  keymap build gate to stop colima only if it started it). Owned by gates_of_heck
+  (`lib/container_runtime.sh`); HS.GOH's scope, not this repo's.
+- Checked and NOT a hidden state machine: the CI `actions/cache` of west modules keyed on
+  `config/west.yml` (a speed seed only: `west update` reconciles every run); the local image's
+  frozen base (R5, reported by `tools/check_zmk_base.py`); README "Host chords" vs
+  `HOST_SOFTWARE` and README keymap vs `config/adv360.keymap` (two stores already held equal by
+  `check_host_software.py` and `check_readme_keymap.py`); `bin/get_version.sh` and
+  `bin/get_version_local.sh` (upstream's two copies of one generator, kept per R1; no state).
+- Recurrence check: not mechanisable as a gate. A hidden state is a reading of intent (which
+  files and fields mean a state), not a pattern a scanner can match; the next audit re-reads.
+
 ## Phase 1: owner confirmation of the host chords
 
 Why: the one open defect-shaped item; software and gate are in place, only the owner at the real

@@ -13,29 +13,28 @@ endif
 
 .PHONY: all left clean_firmware clean_image clean
 
-all:
-	$(shell bin/get_version_local.sh clique >> /dev/null)
-	$(DOCKER) build --tag zmk --file Dockerfile .
-	$(DOCKER) run --rm -it --name zmk \
+# config/version.dtsi is committed EMPTY and generated per build (bin/get_version_local.sh). The
+# recipe restores it on EVERY exit, green or red, so a failed build never leaves the generated
+# macro in the tree for the next commit to carry (HS.ADV360PROZMK; tools/check_keymap_build.sh
+# --probe proves it). $(1) is BUILD_RIGHT.
+define build_firmware
+	bin/get_version_local.sh clique >/dev/null \
+	&& $(DOCKER) build --tag zmk --file Dockerfile . \
+	&& $(DOCKER) run --rm -it --name zmk \
 		-v $(PWD)/firmware:/app/firmware$(SELINUX1) \
 		-v $(PWD)/config:/app/config:ro$(SELINUX2) \
 		-e TIMESTAMP=$(TIMESTAMP) \
 		-e COMMIT=$(COMMIT) \
-		-e BUILD_RIGHT=true \
-		zmk
-	git checkout config/version.dtsi
+		-e BUILD_RIGHT=$(1) \
+		zmk; \
+	status=$$?; git checkout config/version.dtsi; exit $$status
+endef
+
+all:
+	$(call build_firmware,true)
 
 left:
-	$(shell bin/get_version_local.sh clique >> /dev/null)
-	$(DOCKER) build --tag zmk --file Dockerfile .
-	$(DOCKER) run --rm -it --name zmk \
-		-v $(PWD)/firmware:/app/firmware$(SELINUX1) \
-		-v $(PWD)/config:/app/config:ro$(SELINUX2) \
-		-e TIMESTAMP=$(TIMESTAMP) \
-		-e COMMIT=$(COMMIT) \
-		-e BUILD_RIGHT=false \
-		zmk
-	git checkout config/version.dtsi
+	$(call build_firmware,false)
 
 clean_firmware:
 	rm -f firmware/*.uf2

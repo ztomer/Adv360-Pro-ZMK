@@ -101,6 +101,67 @@ def _fixture(root, url_base, revision, dockerfile, workflow):
     _write(os.path.join(root, ".github", "workflows", "build.yml"), workflow)
 
 
+def _stamp_cases():
+    """The local-base line reads each stamp-store state (keymap_stamps) and names it."""
+    stamps = _c.keymap_stamps
+    head = "d93499bb877f2711989e6cbbe1feed9e9a792ca3"
+    failed = []
+    saved = os.environ.get("KEYMAP_BUILD_STAMPS")
+    with tempfile.TemporaryDirectory(prefix="zmk-base-stamps-") as store:
+        os.environ["KEYMAP_BUILD_STAMPS"] = store
+        try:
+            steps = (
+                ("an empty store", None, "no keymap build stamp found"),
+                (
+                    "an unknown base",
+                    ("1111111111111111", "unknown"),
+                    "did not record its base",
+                ),
+                (
+                    "a newer build on the pin",
+                    ("2222222222222222", head),
+                    "the same base CI builds",
+                ),
+                (
+                    "a newer build behind it",
+                    ("3333333333333333", "e" * 40),
+                    "behind the pin",
+                ),
+            )
+            for minute, (name, stamp, want) in enumerate(steps):
+                if stamp:
+                    stamps.record(
+                        store, stamp[0], f"2026-11-29T12:{minute:02d}Z", stamp[1]
+                    )
+                text = _c.local_base(store, head, "today")[1]
+                if want not in text:
+                    failed.append(
+                        f"stamp store, {name}: expected '{want}', got '{text}'"
+                    )
+            # LEGACY: a stamp from before the base was recorded: an unknown base.
+            _write(os.path.join(store, "5555555555555555"), "2026-11-29T12:08Z\n")
+            text = _c.local_base(store, head, "today")[1]
+            if "did not record its base" not in text:
+                failed.append(
+                    f"stamp store, a legacy stamp: want an unknown base, got '{text}'"
+                )
+            _write(
+                os.path.join(store, "4444444444444444"),
+                "2026-11-29T12:09Z not-a-base\n",
+            )
+            text = _c.local_base(store, head, "today")[1]
+            if "cannot be read" not in text:
+                failed.append(
+                    f"stamp store, a malformed stamp: not named, got '{text}'"
+                )
+        finally:
+            if saved is None:
+                os.environ.pop("KEYMAP_BUILD_STAMPS", None)
+            else:
+                os.environ["KEYMAP_BUILD_STAMPS"] = saved
+    return failed
+
+
 def probe(check):
     """Each defect in the docstring goes red alone; the clean fixture is green."""
     global _c
@@ -169,6 +230,7 @@ def probe(check):
                 failed.append(
                     f"{name}: expected {'red' if want_red else 'green'}, got {'red' if red else 'green'}"
                 )
+    failed += _stamp_cases()
     for line in failed:
         err(f"zmk base probe: {line}")
     if not failed:
