@@ -86,6 +86,12 @@ run() {
         err "  install one (brew install docker colima), or set DOCKER; this gate never skips"
         return 1
     fi
+    # The subject first: with no keymap there is nothing to build, and finding that out from a
+    # failed image build cost colima's start and stop (CIP.ADV360PROZMK).
+    if [ ! -f "$ROOT/config/adv360.keymap" ]; then
+        err "keymap build: config/adv360.keymap is missing -- the build lost its subject"
+        return 1
+    fi
     # The stamp is read before the engine is brought up: a hit needs no engine, and starting
     # colima for it cost ~15 s of start and stop per push (CIP.ADV360PROZMK).
     stamps="${KEYMAP_BUILD_STAMPS:-$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)/keymap-build-stamps}"
@@ -176,6 +182,16 @@ EOF
         cd "$scratch"
         export KEYMAP_BUILD_STAMPS="$scratch/stamps"
         ROOT="$scratch"
+        # An empty tree is a red before the engine is touched: building nothing started colima
+        # and ran a failing image build, 19.5 s of the empty-tree sweep (CIP.ADV360PROZMK).
+        mv "$scratch/config/adv360.keymap" "$scratch/keymap.away"
+        DOCKER="$stub" expect "no keymap" 1 run
+        case "$out" in
+            *"adv360.keymap is missing"*) ;;
+            *) err "keymap build probe: an empty config/ was not named: $out"; failed=1 ;;
+        esac
+        [ ! -s "$calls" ] || { err "keymap build probe: an empty config/ reached the engine"; failed=1; }
+        mv "$scratch/keymap.away" "$scratch/config/adv360.keymap"
         DOCKER="$scratch/missing" expect "no engine" 1 run
         DOCKER="$stub"
         export DOCKER
@@ -218,7 +234,7 @@ EOF
     ) || failed=1
     find "$scratch" -delete
     if [ "$failed" = 0 ]; then
-        ok "keymap build probe: no engine red, good green, cache reused, broken keymap red and named, a down docker started and stopped, a cached key left it down"
+        ok "keymap build probe: no engine red, good green, cache reused, broken keymap red and named, a down docker started and stopped, a cached key left it down, an empty config/ red without the engine"
     fi
     return "$failed"
 }
