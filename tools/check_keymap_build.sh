@@ -86,19 +86,21 @@ run() {
         err "  install one (brew install docker colima), or set DOCKER; this gate never skips"
         return 1
     fi
-    if [ "${docker##*/}" = docker ]; then
-        DOCKER="$docker" goh_container_runtime_up "adv360 keymap build" || return 1
-    elif ! "$docker" info >/dev/null 2>&1; then
-        err "keymap build: $docker is installed but its engine is not running"
-        err "  start it, then re-run; this gate never skips"
-        return 1
-    fi
+    # The stamp is read before the engine is brought up: a hit needs no engine, and starting
+    # colima for it cost ~15 s of start and stop per push (CIP.ADV360PROZMK).
     stamps="${KEYMAP_BUILD_STAMPS:-$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)/keymap-build-stamps}"
     mkdir -p "$stamps"
     key="$(build_key)"
     if [ -f "$stamps/$key" ]; then
         ok "keymap build: config/ $key already built green ($(awk '{print $1}' "$stamps/$key"))"
         return 0
+    fi
+    if [ "${docker##*/}" = docker ]; then
+        DOCKER="$docker" goh_container_runtime_up "adv360 keymap build" || return 1
+    elif ! "$docker" info >/dev/null 2>&1; then
+        err "keymap build: $docker is installed but its engine is not running"
+        err "  start it, then re-run; this gate never skips"
+        return 1
     fi
     log="$stamps/$key.log"
     stage="$(mktemp -d "$stamps/stage.XXXXXX")"
@@ -204,11 +206,19 @@ EOF
             expect "docker down: started" 1 bash "$SELF"
         grep -q '^colima start$' "$calls" && grep -q '^colima stop$' "$calls" \
             || { err "keymap build probe: a docker that was down was not started and stopped"; failed=1; }
+        # A key already built green needs no engine: a stamp hit that starts colima pays ~15 s of
+        # start and stop for a verdict it read off disk (CIP.ADV360PROZMK, measured 2026-11-29).
+        printf 'keymap\n' >"$scratch/config/adv360.keymap"
+        starts="$(grep -c '^colima start$' "$calls")"
+        DOCKER="$scratch/d/docker" COLIMA="$scratch/colima" GOH_CONTAINER_STATE="$scratch/state" \
+            expect "docker down: cached key" 0 bash "$SELF"
+        [ "$(grep -c '^colima start$' "$calls")" = "$starts" ] \
+            || { err "keymap build probe: a cached key started the container runtime"; failed=1; }
         exit "$failed"
     ) || failed=1
     find "$scratch" -delete
     if [ "$failed" = 0 ]; then
-        ok "keymap build probe: no engine red, good green, cache reused, broken keymap red and named, a down docker started and stopped"
+        ok "keymap build probe: no engine red, good green, cache reused, broken keymap red and named, a down docker started and stopped, a cached key left it down"
     fi
     return "$failed"
 }
