@@ -8,8 +8,8 @@
 # proof that stopped biting is red on a push that a maintainer did not make -- and no push can be
 # made with a broken proof, because the proof is what the push runs.
 #
-# Every gate under tools/ is run, in the order the files sort, and EVERY one runs even after one
-# goes red: a run that names every red is worth more than a run that stops at the first.
+# Every gate under tools/ is run, reported in the order the files sort, and EVERY one runs even
+# when one goes red: a run that names every red is worth more than a run that stops at the first.
 #
 # Seams: GOH_DIR names the shared gate harness (the checks import its tui/lib);
 # GATE_PROOF_TIMEOUT is the per-proof ceiling in seconds.
@@ -34,20 +34,32 @@ else
     echo "run_proofs: no timeout(1) on this machine -- a proof that hangs will hang the run" >&2
 fi
 
-failed=()
-count=0
+# The proofs are independent (each builds its own scratch fixtures), so they run AT ONCE, each
+# into its own output file, and are then read back in sort order: the log reads as a serial run
+# would, and every red is still named. Serial, the nine proofs were 5.4 s of the push gate
+# (CIP.ADV360PROZMK).
+out="$(mktemp -d "${TMPDIR:-/tmp}/run-proofs.XXXXXX")"
+trap 'rm -rf "$out"' EXIT
+gates=()
+pids=()
 for gate in tools/check_*.py tools/check_*.sh; do
     [ -f "$gate" ] || continue
-    count=$((count + 1))
     case "$gate" in
         *.py) runner=(bash "$GOH/gates/python.sh" "$gate" --probe) ;;
         *) runner=(bash "$gate" --probe) ;;
     esac
-    if [ "${#CEILING[@]}" -gt 0 ]; then
-        "${CEILING[@]}" "${runner[@]}" || failed+=("$gate")
-    else
-        "${runner[@]}" || failed+=("$gate")
-    fi
+    "${CEILING[@]}" "${runner[@]}" </dev/null >"$out/${#gates[@]}" 2>&1 &
+    pids+=("$!")
+    gates+=("$gate")
+done
+
+failed=()
+count="${#gates[@]}"
+for i in "${!gates[@]}"; do
+    code=0
+    wait "${pids[i]}" || code=$?
+    cat "$out/$i"
+    [ "$code" = 0 ] || failed+=("${gates[i]}")
 done
 
 if [ "$count" -eq 0 ]; then
