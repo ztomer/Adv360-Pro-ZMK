@@ -27,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(
     0, os.environ.get("GOH_DIR", os.path.expanduser("~/Projects/gates_of_heck"))
@@ -126,12 +127,12 @@ MUTATIONS = {
             "a proof that stopped biting is not reported",
             (
                 (
-                    "            if not bit:\n"
-                    '                found.append(f"{name}: {mutation.label}: {why}")'
+                    "        if not bit:\n"
+                    '            found.append(f"{name}: {mutation.label}: {why}")'
                 ),
                 (
-                    "            if False:\n"
-                    '                found.append(f"{name}: {mutation.label}: {why}")'
+                    "        if False:\n"
+                    '            found.append(f"{name}: {mutation.label}: {why}")'
                 ),
             ),
         )
@@ -246,6 +247,7 @@ def problems(root, mutations=None):
     gates = gates_in(root)
     if not gates:
         return ["no gates under tools/ -- the scan lost its subject"]
+    jobs = []
     for name in gates:
         if name not in table:
             found.append(
@@ -253,10 +255,17 @@ def problems(root, mutations=None):
                 "gate nobody has checked can still fail"
             )
             continue
-        for mutation in table[name]:
-            bit, why = _bites(root, name, mutation)
-            if not bit:
-                found.append(f"{name}: {mutation.label}: {why}")
+        jobs.extend((name, mutation) for mutation in table[name])
+    # Each mutation runs its copy's probe in its own scratch directory, so the
+    # runs are independent: run them at once (15 serial probes were 4.7 s of the
+    # push gate, CIP.ADV360PROZMK). map() returns in submission order, so the
+    # findings keep the table's order.
+    workers = max(1, min(len(jobs), os.cpu_count() or 1))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(lambda job: _bites(root, *job), jobs))
+    for (name, mutation), (bit, why) in zip(jobs, results, strict=True):
+        if not bit:
+            found.append(f"{name}: {mutation.label}: {why}")
     return found
 
 
