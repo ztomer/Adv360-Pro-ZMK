@@ -135,7 +135,11 @@ MUTATIONS = {
                     '            found.append(f"{name}: {mutation.label}: {why}")'
                 ),
             ),
-        )
+        ),
+        Mutation(
+            "a probe that timed out counts as a bite",
+            ("    if code is None:\n        return False, output\n", ""),
+        ),
     ],
     "check_keymap_build.sh": [
         Mutation(
@@ -186,8 +190,12 @@ def _child_env():
     return env
 
 
-def _run_probe(path, cwd):
-    """(exit code, output) for the gate's own --probe."""
+def _run_probe(path, cwd, timeout=TIMEOUT):
+    """(exit code, output) for the gate's own --probe; code None when it did not finish.
+
+    A timeout is no verdict: the probe neither caught the planted defect nor
+    missed it. It must never read as a bite (a hung probe once passed as exit
+    124, A360.PROBEBITE)."""
     command = (
         [sys.executable, path, "--probe"]
         if path.endswith(".py")
@@ -202,14 +210,16 @@ def _run_probe(path, cwd):
             check=False,
             stdin=subprocess.DEVNULL,
             env=_child_env(),
-            timeout=TIMEOUT,
+            timeout=timeout,
         )
     except subprocess.TimeoutExpired:
-        return 124, f"the probe did not finish within {TIMEOUT}s"
+        return None, (
+            f"the probe did not finish within {timeout}s -- a timeout is no verdict"
+        )
     return result.returncode, result.stdout + result.stderr
 
 
-def _bites(root, name, mutation):
+def _bites(root, name, mutation, timeout=TIMEOUT):
     """(bit, why) for one mutation: does the mutated gate's own probe go red?"""
     source = os.path.join(root, TOOLS, name)
     with open(source, encoding="utf-8") as handle:
@@ -229,7 +239,9 @@ def _bites(root, name, mutation):
             handle.write(mutated)
         if name.endswith(".sh"):
             os.chmod(copy, 0o755)
-        code, output = _run_probe(copy, scratch)
+        code, output = _run_probe(copy, scratch, timeout)
+    if code is None:
+        return False, output
     if code == 0:
         return False, "the probe stayed GREEN over the planted defect"
     if CRASH in output:
@@ -240,7 +252,7 @@ def _bites(root, name, mutation):
     return True, ""
 
 
-def problems(root, mutations=None):
+def problems(root, mutations=None, timeout=TIMEOUT):
     """The findings: every gate whose proof has stopped biting."""
     found = []
     table = MUTATIONS if mutations is None else mutations
@@ -262,7 +274,7 @@ def problems(root, mutations=None):
     # findings keep the table's order.
     workers = max(1, min(len(jobs), os.cpu_count() or 1))
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        results = list(pool.map(lambda job: _bites(root, *job), jobs))
+        results = list(pool.map(lambda job: _bites(root, *job, timeout), jobs))
     for (name, mutation), (bit, why) in zip(jobs, results, strict=True):
         if not bit:
             found.append(f"{name}: {mutation.label}: {why}")
@@ -340,6 +352,22 @@ def probe():
         if not found or "ALREADY planted" not in found[0]:
             failed.append(
                 "a pre-fix behaviour that is already planted was not reported"
+            )
+        # 5. A mutation that makes the probe hang: a timeout is no verdict, so it
+        #    is reported naming the timeout, never counted as a bite.
+        hangs = {
+            "check_fake.py": [
+                Mutation(
+                    "the fixture defect",
+                    ("sys.exit(1)", "__import__('time').sleep(60)"),
+                )
+            ]
+        }
+        found = problems(scratch, hangs, timeout=1)
+        if not found or "did not finish" not in found[0]:
+            failed.append(
+                "a probe that hung past its bound was not reported as a "
+                f"timeout: {found}"
             )
     for line in failed:
         err(f"probe bite probe: {line}")
