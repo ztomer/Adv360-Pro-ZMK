@@ -35,17 +35,17 @@ GOH_SUBPROCESS_STDIN_MIN_CALLS=1      # read 2
 GOH_MOVING_TAGS_MIN_REFS=2            # read 3
 
 # The gate of record, as ONE list (ROADMAP P0.5). tools/gate.sh --full runs gates_of_heck's
-# local_ci.sh, which reads this list; the pre-push hook runs tools/gate.sh --full, and CI runs
-# the same proof runner. One list, so the hook cannot be weaker than CI and CI cannot be weaker
-# than the hook.
+# local_ci.sh, which reads this list; the pre-push hook runs tools/gate.sh --full. Hosted CI
+# builds the firmware only: gates_of_heck went private (2026-11-29) and a public repo's Actions
+# cannot resolve it, so the proofs job and the CI/local parity step (CI runs no repo script now)
+# went, and the push gate is where every push runs the proofs (GOH.PUBLICCIUNREADABLE).
 #
 #   1. ./tools/run_proofs.sh          every gate's self-proof, in this tree
 #   2. ./tools/repo_gates.sh          every gate, against this tree
-#   3. the house's CI/local parity check: every repo script CI runs, the local gate runs too
 #
 # The harness path is exported because the steps below name it, and a step runs in a child shell.
 export GOH_DIR="${GOH_DIR:-$HOME/Projects/gates_of_heck}"
-GOH_CI_STEPS='./tools/run_proofs.sh:"$GOH_DIR/gates/py_staged.sh" --all .:./tools/repo_gates.sh:bash "$GOH_DIR/gates/python.sh" "$GOH_DIR/checks/check_ci_local_parity.py"'
+GOH_CI_STEPS='./tools/run_proofs.sh:"$GOH_DIR/gates/py_staged.sh" --all .:./tools/repo_gates.sh'
 
 # The per-step ceiling of the gate of record (gates/local_ci.sh, GOH_LCI_TIMEOUT) is the house
 # default, 900 s. The keymap build step is the one that can reach it on a cold machine -- the
@@ -76,4 +76,4 @@ GOH_INSTALLED_VERSION_MIN_FILES=4
 GOH_MKTEMP_PORTABLE_MIN_FILES=11
 GOH_PLURAL_HEDGE_MIN_FILES=18
 GOH_LOCALE_PREFIX_MIN_FILES=11          # read 13
-GOH_WORKFLOW_PINS_MIN_REFS=9
+GOH_WORKFLOW_PINS_MIN_REFS=7    # read 8: the proofs job and its goh checkout went (GOH.PUBLICCIUNREADABLE)

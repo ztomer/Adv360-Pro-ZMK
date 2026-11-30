@@ -1,5 +1,5 @@
 {
-  "tools/check_gate_wiring.py": 28,
+  "tools/check_gate_wiring.py": 25,
   "tools/check_host_software.py": 31,
   "tools/check_image_pin.py": 14,
   "tools/check_keymap_source.py": 10,

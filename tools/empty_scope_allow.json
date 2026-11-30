@@ -1,5 +1,6 @@
 {
   "legitimate": {
-    "check_probe_bite.py": "Its subject is the gate files THEMSELVES, and the empty-tree sweep copies the gate directory on purpose, so the gates it plants into are there and their proofs bite. It reads nothing from the tree, so there is nothing for it to lose when the tree is empty."
+    "check_probe_bite.py": "Its subject is the gate files THEMSELVES, and the empty-tree sweep copies the gate directory on purpose, so the gates it plants into are there and their proofs bite. It reads nothing from the tree, so there is nothing for it to lose when the tree is empty.",
+    "check_gate_wiring.py": "Its subject is the gate directory, the sequencer, the entry point and .gatesrc's step list, all of which the empty-tree sweep copies; since the hosted proofs job went (GOH.PUBLICCIUNREADABLE) it reads nothing else from the tree, so there is nothing for it to lose when the tree is empty."
   }
 }

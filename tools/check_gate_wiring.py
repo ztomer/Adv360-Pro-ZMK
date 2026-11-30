@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Every gate in tools/ must be WIRED into the sequencer, and the proofs must run in CI.
+"""Every gate in tools/ must be WIRED into the sequencer; every push runs the proofs.
 
     check_gate_wiring.py [root]     # check the tree (default: the repo root)
     check_gate_wiring.py --probe    # prove this check goes red on each defect it claims to catch
@@ -18,8 +18,11 @@ What holds after this check passes:
   3. Every gate the sequencer runs has its failure GUARDED (`|| failed+=(...)`): an invocation
      whose exit code is thrown away is a gate whose red is swallowed.
   4. `tools/gate.sh --full` runs the sequencer: the entry point is where the pre-push hook lands.
-  5. CI runs the proofs on every push (`.github/workflows/*.yml` runs `tools/run_proofs.sh`), so
-     "the proof runs on every push" is a fact about the tree and not a habit.
+  5. The pre-push gate runs the proofs (`.gatesrc` GOH_CI_STEPS names
+     `tools/run_proofs.sh`), so "the proof runs on every push" is a fact about the
+     tree and not a habit. It was a hosted workflow until gates_of_heck went private
+     (2026-11-29): a public repo's Actions cannot resolve it, so the push gate is the
+     one place left (GOH.PUBLICCIUNREADABLE).
 
 The behavioural half -- the sequencer really runs what it names, and a red gate makes it red --
 is this check's own --probe, which drives the sequencer in a scratch tree with stub gates.
@@ -42,7 +45,6 @@ SEQUENCER = "tools/repo_gates.sh"
 ENTRY = "tools/gate.sh"
 GATESRC = ".gatesrc"
 PROOFS = "tools/run_proofs.sh"
-WORKFLOWS = ".github/workflows"
 GATE = re.compile(r"tools/(check_[A-Za-z0-9_]+\.(?:py|sh))")
 # A gate invocation whose failure is thrown away: the sequencer would report green over a red.
 GUARDED = re.compile(r"\|\|\s*(failed\+=|warn\b)")
@@ -69,27 +71,6 @@ def read(root, rel):
         return None
     with open(path, encoding="utf-8") as handle:
         return handle.read()
-
-
-def workflows(root):
-    directory = os.path.join(root, WORKFLOWS)
-    if not os.path.isdir(directory):
-        return []
-    return sorted(n for n in os.listdir(directory) if n.endswith((".yml", ".yaml")))
-
-
-def workflow_runs_proofs(root, name):
-    """True when this workflow runs the proof runner, and triggers on push."""
-    text = read(root, f"{WORKFLOWS}/{name}") or ""
-    if PROOFS not in text:
-        return False
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("on:") and "push" in stripped:
-            return True
-        if stripped == "push:":
-            return True
-    return False
 
 
 def declared_steps(root):
@@ -148,10 +129,10 @@ def problems(root):
             "lands on the entry point"
         )
 
-    if not any(workflow_runs_proofs(root, name) for name in workflows(root)):
+    if PROOFS not in steps:
         found.append(
-            f"no workflow under {WORKFLOWS}/ runs {PROOFS} on every push; the proofs run only "
-            "on a maintainer's machine"
+            f"{GATESRC}'s step list does not run {PROOFS}; the pre-push gate "
+            "is the only place every push runs the proofs"
         )
     return found
 
@@ -163,7 +144,8 @@ def run(root):
     if found:
         return 1
     ok(
-        f"gate wiring: {len(gates_in(root))} gate(s) wired into {SEQUENCER}, and CI runs the proofs"
+        f"gate wiring: {len(gates_in(root))} gate(s) wired into {SEQUENCER}, "
+        "and every push runs the proofs"
     )
     return 0
 
@@ -206,13 +188,6 @@ fi
 echo "repo gates: all passed"
 """
 
-FIXTURE_WORKFLOW = """on: [push, pull_request]
-jobs:
-  proofs:
-    steps:
-      - run: bash tools/run_proofs.sh
-"""
-
 FIXTURE_GATESRC = "GOH_CI_STEPS='./tools/run_proofs.sh:./tools/repo_gates.sh'\n"
 
 
@@ -220,7 +195,6 @@ def _fixture(
     root,
     sequencer=FIXTURE_SEQUENCER,
     entry=None,
-    workflow=FIXTURE_WORKFLOW,
     gatesrc=FIXTURE_GATESRC,
     extra=None,
 ):
@@ -246,11 +220,6 @@ def _fixture(
     if gatesrc is not None:
         with open(os.path.join(root, GATESRC), "w", encoding="utf-8") as handle:
             handle.write(gatesrc)
-    if workflow is not None:
-        directory = os.path.join(root, WORKFLOWS)
-        os.makedirs(directory, exist_ok=True)
-        with open(os.path.join(directory, "ci.yml"), "w", encoding="utf-8") as handle:
-            handle.write(workflow)
     return root
 
 
@@ -281,7 +250,11 @@ def _rule_cases():
             },
             True,
         ),
-        ("CI runs no proofs", {"workflow": "on: [push]\njobs: {}\n"}, True),
+        (
+            "the push gate runs no proofs",
+            {"gatesrc": "GOH_CI_STEPS='./tools/repo_gates.sh'\n"},
+            True,
+        ),
     ]
 
 
