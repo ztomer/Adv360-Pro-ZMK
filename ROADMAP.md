@@ -69,22 +69,6 @@ Every state whose legal values were written nowhere, read from the code, with it
 - Recurrence check: not mechanisable as a gate. A hidden state is a reading of intent (which
   files and fields mean a state), not a pattern a scanner can match; the next audit re-reads.
 
-## Phase 1: owner confirmation of the host chords
-
-Why: the one open defect-shaped item; software and gate are in place, only the owner at the real
-keyboard can close it.
-
-- **P0.4 Host chords: confirm on the real keyboard (queue: OW.2; BLOCKED on the owner).**
-  README.md's "Host chords" table and `tools/check_host_software.py` say ZoneWM v2 answers
-  `HYP(MINUS)` (window hints), `HYP(F1)` (Gemini) and `HYP(F2)` (Claude). No gate can press the
-  key. The owner confirms on the 360 Pro that (2) Macro once opens ZoneWM's window hints, that
-  (4) Macro once opens Gemini and twice opens Claude, and that Karabiner still maps CAPSLOCK to
-  FN. If a chord does nothing, the fix is a rebind in `config/adv360.keymap`, and the README and
-  `HOST_SOFTWARE` change with it (R4).
-  *Done when:* the owner reports what the three chords do on the real keyboard; for any that do
-  nothing, a rebind commit exists and `python3 tools/check_host_software.py` is green with the
-  README table matching.
-
 ## Phase 2: parked, waiting on upstream
 
 Why: trigger-gated; nothing to do until Kinesis moves, and the gate reports when it does.
