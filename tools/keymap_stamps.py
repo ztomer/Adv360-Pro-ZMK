@@ -5,6 +5,8 @@
     keymap_stamps.py lookup DIR KEY            # exit 0, print the stamp: KEY is GREEN
     keymap_stamps.py record DIR KEY WHEN BASE  # KEY built green at WHEN on BASE
     keymap_stamps.py newest DIR                # the newest green build: "WHEN BASE"
+    keymap_stamps.py stage DIR PID             # the stage-dir prefix of a build at PID
+    keymap_stamps.py reap DIR                  # remove the stage dirs of gone builds
 
 tools/check_keymap_build.sh records a stamp per green build; tools/check_zmk_base.py
 reads the newest to say which ZMK base the local image baked. Before this module the
@@ -30,23 +32,33 @@ The states of one build key (16 hex: a hash of every file the firmware is built 
 A malformed record (a key, time or base outside those shapes) is refused and never
 written; a file in the store named like a key that is not a stamp is an error when
 read, never a silent skip.
+
+A build also stages a copy of config/ in the store, `stage.PID.XXXXXX`, named for the
+gate process that owns it (A360.STAGELEAK). The gate removes its own on every exit it
+can trap; a build killed outright (SIGKILL, a power cut) cannot, so `reap` removes
+every stage dir whose owner is no longer running, and names each one. A stage dir with
+no PID in its name predates the naming and has no owner to ask: it is reaped. A live
+owner's stage dir is never touched, so two gate runs sharing the store (an interactive
+build and the pre-push gate's worktree) cannot pull a build's input out from under it.
 """
 
 from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 
 KEY = re.compile(r"^[0-9a-f]{16}$")
 WHEN = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z$")
 BASE = re.compile(r"^(?:[0-9a-f]{40}|unknown)$")
+STAGE = re.compile(r"^stage\.(?:(\d+)\.)?[^.]+$")
 UNKNOWN = "unknown"
 STORE = "keymap-build-stamps"
 USAGE = (
     "usage: keymap_stamps.py dir ROOT | lookup DIR KEY | "
-    "record DIR KEY WHEN BASE | newest DIR"
+    "record DIR KEY WHEN BASE | newest DIR | stage DIR PID | reap DIR"
 )
 
 
@@ -118,9 +130,43 @@ def newest(store):
     return max(stamps, default=None)
 
 
+def stage_prefix(store, pid):
+    """The mktemp template prefix for a stage dir owned by the gate process PID."""
+    if not str(pid).isdigit():
+        raise StampError(f"owner pid {pid!r} is not a process id")
+    return os.path.join(store, f"stage.{pid}.")
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # another user's process: running, so not ours to judge
+    return True
+
+
+def reap(store):
+    """Remove every stage dir whose owner is gone; return their names, sorted."""
+    names = os.listdir(store) if os.path.isdir(store) else []
+    reaped = []
+    for name in sorted(names):
+        match = STAGE.match(name)
+        path = os.path.join(store, name)
+        if not match or not os.path.isdir(path):
+            continue
+        owner = match.group(1)
+        if owner is not None and _alive(int(owner)):
+            continue
+        shutil.rmtree(path)
+        reaped.append(name)
+    return reaped
+
+
 def main(argv):
     command, args = (argv[1], argv[2:]) if len(argv) > 1 else ("", [])
-    arity = {"dir": 1, "lookup": 2, "record": 4, "newest": 1}
+    arity = {"dir": 1, "lookup": 2, "record": 4, "newest": 1, "stage": 2, "reap": 1}
     if arity.get(command) != len(args):
         print(USAGE, file=sys.stderr)
         return 2
@@ -129,6 +175,11 @@ def main(argv):
             print(store_dir(args[0]))
         elif command == "record":
             record(*args)
+        elif command == "stage":
+            print(stage_prefix(*args))
+        elif command == "reap":
+            for name in reap(args[0]):
+                print(name)
         else:
             found = lookup(*args) if command == "lookup" else newest(*args)
             if found is None:

@@ -29,7 +29,16 @@ GOH="${GOH_DIR:-${GOH:-$HOME/Projects/gates_of_heck}}"
 # other gate or container is on it (goh lib/container_runtime.sh, GOH.CR1); podman is left to its own.
 # shellcheck source=/dev/null
 . "$GOH/lib/container_runtime.sh"
-trap goh_container_runtime_down EXIT
+# The build's stage dir (a copy of config/ in the stamp store) goes with the gate on every exit it
+# can trap: bash runs the EXIT trap on Ctrl-C, TERM and HUP too (the probe kills a build with each).
+# SIGKILL cannot be trapped; the next run reaps what such a build left (keymap_stamps.py reap,
+# A360.STAGELEAK).
+STAGE=""
+on_exit() {
+    if [ -n "$STAGE" ]; then find "$STAGE" -delete 2>/dev/null || true; fi
+    goh_container_runtime_down
+}
+trap on_exit EXIT
 
 ROOT="$(git rev-parse --show-toplevel)"
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
@@ -103,6 +112,13 @@ run() {
     # colima for it cost ~15 s of start and stop per push (CIP.ADV360PROZMK).
     stamps="$(stamps_py dir "$ROOT")"
     mkdir -p "$stamps"
+    # A build killed outright left its stage dir behind; its owner is gone, so it is reaped here
+    # and named. A running build's stage dir is left alone (A360.STAGELEAK).
+    local reaped name
+    reaped="$(stamps_py reap "$stamps")" || { err "keymap build: could not reap stage dirs in $stamps"; return 1; }
+    while IFS= read -r name; do
+        [ -z "$name" ] || warn "keymap build: reaped $name, the stage dir of an interrupted build"
+    done <<<"$reaped"
     key="$(build_key)"
     local code=0
     hit="$(stamps_py lookup "$stamps" "$key")" || code=$?
@@ -119,11 +135,13 @@ run() {
         return 1
     fi
     log="$stamps/$key.log"
-    stage="$(mktemp -d "$stamps/stage.XXXXXX")"
+    stage="$(mktemp -d "$(stamps_py stage "$stamps" "$$")XXXXXX")"
+    STAGE="$stage"
     info "keymap build: building both halves for config/ $key (log: $log)"
     local built=0
     build "$docker" "$log" "$stage" || built=1
     find "$stage" -delete
+    STAGE=""
     if [ "$built" != 0 ]; then
         err "keymap build: FAILED for config/ $key; the errors:"
         # The compiler's own lines name the file and line (devicetree errors read
@@ -173,6 +191,11 @@ case "\$1" in
                 exit 0 ;;
         esac
         echo "run" >>"$calls"
+        printf '%s\n' "\$*" >>"$scratch/runargs"
+        if [ -f "$scratch/hold" ]; then
+            echo held >>"$calls"
+            for _ in \$(seq 600); do [ -f "$scratch/release" ] && break; sleep 0.05; done
+        fi
         if grep -q BROKEN "$scratch/config/adv360.keymap"; then
             echo "Error: /app/config/adv360.keymap:3.1-2 syntax error"; exit 1
         fi; exit 0 ;;
@@ -252,6 +275,57 @@ EOF
             *) err "keymap build probe: the red did not name the keymap: $out"; failed=1 ;;
         esac
         expect "broken keymap stays red" 1 run
+        # An interrupted build leaves no stage dir in the store (A360.STAGELEAK). A signal the gate
+        # can trap (Ctrl-C's INT, TERM, HUP; sent to the whole process group, as a terminal does)
+        # removes the build's own; SIGKILL cannot be trapped, so the next run reaps what a killed
+        # build left and names it. A stage dir whose owner is still running is never reaped.
+        cp "$scratch/config/adv360.keymap" "$scratch/keymap.broken"
+        printf 'keymap\nheld\n' >"$scratch/config/adv360.keymap"
+        : >"$scratch/hold"
+        local sig gate held left
+        for sig in INT TERM HUP KILL; do
+            rm -f "$scratch/release"
+            held="$(grep -c '^held$' "$calls" || true)"
+            # Its own process group with INT at its default, as a terminal's foreground job has it:
+            # an async command in a script starts with INT ignored, and bash cannot trap a signal
+            # ignored at entry. Not `set -m`: job control stops itself (SIGTTIN) when the probe
+            # runs in a background group of a terminal, as tools/run_proofs.sh runs it.
+            GOH_CONTAINER_STATE="$scratch/state" perl -e '$SIG{INT} = "DEFAULT"; setpgrp(0, 0); exec @ARGV or die "exec: $!"' \
+                -- bash "$SELF" >"$scratch/gate.out" 2>&1 </dev/null &
+            gate=$!
+            for _ in $(seq 600); do
+                [ "$(grep -c '^held$' "$calls" || true)" != "$held" ] && break
+                sleep 0.05
+            done
+            [ "$(grep -c '^held$' "$calls" || true)" != "$held" ] \
+                || { err "keymap build probe: the build to interrupt by $sig never reached the engine: $(cat "$scratch/gate.out")"; failed=1; }
+            kill -"$sig" -- -"$gate" 2>/dev/null || true
+            : >"$scratch/release"
+            wait "$gate" 2>/dev/null && { err "keymap build probe: a build killed by $sig exited green"; failed=1; }
+            left="$(find "$KEYMAP_BUILD_STAMPS" -maxdepth 1 -name 'stage.*' | sort)"
+            if [ "$sig" = KILL ]; then
+                [ -n "$left" ] || { err "keymap build probe: SIGKILL left no stage dir: the reap below proves nothing"; failed=1; }
+            elif [ -n "$left" ]; then
+                err "keymap build probe: a build interrupted by $sig left its stage dir: $left"
+                failed=1
+                find "$KEYMAP_BUILD_STAMPS" -maxdepth 1 -name 'stage.*' -exec rm -rf {} +
+            fi
+        done
+        rm -f "$scratch/hold"
+        mkdir "$KEYMAP_BUILD_STAMPS/stage.legacy" "$KEYMAP_BUILD_STAMPS/stage.$$.live01"
+        expect "build after a killed one" 0 run
+        local name
+        for name in ${left##*/} stage.legacy; do
+            case "$out" in
+                *"reaped"*"$name"*) ;;
+                *) err "keymap build probe: the stage dir $name was not reaped and named: $out"; failed=1 ;;
+            esac
+        done
+        left="$(find "$KEYMAP_BUILD_STAMPS" -maxdepth 1 -name 'stage.*' | sort)"
+        [ "$left" = "$KEYMAP_BUILD_STAMPS/stage.$$.live01" ] \
+            || { err "keymap build probe: after the reap the store holds '$left', want only the live owner's"; failed=1; }
+        rm -rf "$KEYMAP_BUILD_STAMPS/stage.$$.live01"
+        mv "$scratch/keymap.broken" "$scratch/config/adv360.keymap"
         # A docker engine that is down is started and stopped again (the whole gate, so its EXIT
         # trap runs): the stub answers `info` only once the colima stub has brought it up.
         mkdir -p "$scratch/d"
@@ -289,6 +363,22 @@ EOF
             local half engine
             # The stub's build passes and its run fails on a BROKEN keymap: the red half of make.
             printf 'BROKEN\n' >>"$scratch/config/adv360.keymap"
+            # `make -C` from another directory builds what `make` builds from the repo root: the
+            # mounts are the Makefile's directory, never the caller's ($(PWD) was, A360.STAGELEAK).
+            local from_root from_elsewhere
+            : >"$scratch/runargs"
+            make -s -C "$scratch" all DOCKER="$stub" TIMESTAMP=probe >/dev/null 2>&1 || true
+            from_root="$(cat "$scratch/runargs")"
+            : >"$scratch/runargs"
+            (cd "$scratch/d" && make -s -C "$scratch" all DOCKER="$stub" TIMESTAMP=probe) >/dev/null 2>&1 || true
+            from_elsewhere="$(cat "$scratch/runargs")"
+            local mounted
+            mounted="${from_root#* -v }"
+            mounted="${mounted%%/firmware:/app/firmware*}"
+            [ "$(cd "$mounted" 2>/dev/null && pwd -P)" = "$(cd "$scratch" && pwd -P)" ] \
+                || { err "keymap build probe: make from the root did not mount its own firmware/: '$from_root'"; failed=1; }
+            [ "$from_elsewhere" = "$from_root" ] \
+                || { err "keymap build probe: make -C from another directory ran '$from_elsewhere', from the root '$from_root'"; failed=1; }
             for engine in false "$stub"; do
                 for half in all left; do
                     expect "make $half, engine ${engine##*/} fails" 1 make -s -C "$scratch" "$half" DOCKER="$engine"
@@ -304,7 +394,7 @@ EOF
     ) || failed=1
     find "$scratch" -delete
     if [ "$failed" = 0 ]; then
-        ok "keymap build probe: no engine red, good green, cache reused, stamps well-formed and refused when not, broken keymap red and named, a down docker started and stopped, a cached key left it down, an empty config/ red without the engine, a failed make restores config/version.dtsi"
+        ok "keymap build probe: no engine red, good green, cache reused, stamps well-formed and refused when not, broken keymap red and named, a down docker started and stopped, a cached key left it down, an empty config/ red without the engine, a failed make restores config/version.dtsi, make -C mounts the Makefile's tree, an interrupted build leaves no stage dir or the next run reaps and names it"
     fi
     return "$failed"
 }

@@ -4,6 +4,8 @@ Here's all notable changes and commits to both the configuration repo and the ba
 Many thanks to all those who have submitted issues and pull requests to make this firmware better!
 ## Config repo
 
+12/2/2026 - Fork: an interrupted keymap-build gate leaves no stage copy of config/ behind (the next run reaps and names what a killed one left), and `make -C` mounts the Makefile's own tree
+
 10/21/2026 - Fork: the ZMK base pin gate can express a commit pin as well as a branch pin, and reads the Zephyr line from the resolved manifest
 
 10/20/2026 - Fork: every gate keeps a red-before/green-after proof, and CI runs the proofs on every push

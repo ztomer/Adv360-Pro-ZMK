@@ -16,13 +16,14 @@ endif
 # config/version.dtsi is committed EMPTY and generated per build (bin/get_version_local.sh). The
 # recipe restores it on EVERY exit, green or red, so a failed build never leaves the generated
 # macro in the tree for the next commit to carry (HS.ADV360PROZMK; tools/check_keymap_build.sh
-# --probe proves it). $(1) is BUILD_RIGHT.
+# --probe proves it). $(1) is BUILD_RIGHT. The mounts are $(CURDIR), the Makefile's directory:
+# $(PWD) is the caller's, so `make -C` from elsewhere mounted the wrong tree (A360.STAGELEAK).
 define build_firmware
 	bin/get_version_local.sh clique >/dev/null \
 	&& $(DOCKER) build --tag zmk --file Dockerfile . \
 	&& $(DOCKER) run --rm -it --name zmk \
-		-v $(PWD)/firmware:/app/firmware$(SELINUX1) \
-		-v $(PWD)/config:/app/config:ro$(SELINUX2) \
+		-v $(CURDIR)/firmware:/app/firmware$(SELINUX1) \
+		-v $(CURDIR)/config:/app/config:ro$(SELINUX2) \
 		-e TIMESTAMP=$(TIMESTAMP) \
 		-e COMMIT=$(COMMIT) \
 		-e BUILD_RIGHT=$(1) \
